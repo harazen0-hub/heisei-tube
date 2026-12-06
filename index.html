@@ -102,11 +102,26 @@ main{padding:0 max(3vw,14px) 40px}
 
 <script>
 {
+// ↓↓↓ ここにキミのAPIキーを貼る（Google Cloudで「ウェブサイト」制限を必ずかけること）↓↓↓
+const BUILTIN_KEY='ここにAPIキー';
+// ↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑↑
 const HEISEI_END='2019-04-30T15:00:00Z'; // 2019-04-30 24:00 JST
+const CACHE_HOURS=24; // 同じ検索はこの時間ブラウザに保存して、APIの回数を節約
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const store={get(k){try{return localStorage.getItem(k)||''}catch{return ''}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
-let key=store.get('ht_key'), year=0, nextToken='', lastQ='';
+const hasBuiltin=BUILTIN_KEY&&!BUILTIN_KEY.startsWith('ここに');
+let key=store.get('ht_key')||(hasBuiltin?BUILTIN_KEY:''), year=0, nextToken='', lastQ='';
+if(hasBuiltin){$('keyBtn').hidden=true;$('msg').innerHTML='ジャンルを押すか、検索してみて。<br>見つかるのは 2019年4月30日（平成31年）までに投稿された動画だけ。';}
+const cache={get(k){try{const c=JSON.parse(localStorage.getItem('htc_'+k));return c&&Date.now()-c.t<CACHE_HOURS*36e5?c.d:null}catch{return null}},
+  set(k,d){try{localStorage.setItem('htc_'+k,JSON.stringify({t:Date.now(),d}))}catch{}}};
+async function api(path,params){
+  const ck=path+'?'+params;const hit=cache.get(ck);if(hit)return hit;
+  const j=await (await fetch('https://www.googleapis.com/youtube/v3/'+path+'?'+params+'&key='+encodeURIComponent(key))).json();
+  if(j.error){
+    if((j.error.errors||[]).some(e=>e.reason==='quotaExceeded'))throw new Error('今日の検索回数の上限に達しちゃった。明日（午後5時ごろ）にまた来てね。');
+    throw new Error(j.error.message);}
+  cache.set(ck,j);return j;}
 
 // 年チップ（YouTube開始の2005年=平成17年〜平成31年）
 const years=[];for(let y=2005;y<=2019;y++)years.push(y);
@@ -139,19 +154,18 @@ async function search(q,append=false){
   if(!key){$('keybox').classList.add('show');$('msg').textContent='先にAPIキーを入れてね。';return;}
   lastQ=q;if(!append){nextToken='';$('grid').innerHTML='';}
   $('msg').textContent='さがしてる…';$('more').hidden=true;
-  const p=new URLSearchParams({part:'snippet',type:'video',maxResults:'24',q,key,
+  const p=new URLSearchParams({part:'snippet',type:'video',maxResults:'24',q,
     order:$('order').value,regionCode:'JP',relevanceLanguage:'ja',publishedBefore:HEISEI_END});
   if(year){p.set('publishedAfter',`${year-1}-12-31T15:00:00Z`);
     if(year<2019)p.set('publishedBefore',`${year}-12-31T15:00:00Z`);}
   if(append&&nextToken)p.set('pageToken',nextToken);
   try{
-    const r=await fetch('https://www.googleapis.com/youtube/v3/search?'+p);
-    const j=await r.json();if(j.error)throw new Error(j.error.message);
+    const j=await api('search',p);
     nextToken=j.nextPageToken||'';
     const items=(j.items||[]).filter(i=>i.id&&i.id.videoId&&i.snippet.publishedAt<HEISEI_END);
     let stats={};
     if(items.length){
-      const v=await (await fetch('https://www.googleapis.com/youtube/v3/videos?'+new URLSearchParams({part:'statistics',id:items.map(i=>i.id.videoId).join(','),key}))).json();
+      const v=await api('videos',new URLSearchParams({part:'statistics',id:items.map(i=>i.id.videoId).join(',')}));
       (v.items||[]).forEach(x=>stats[x.id]=x.statistics.viewCount);
     }
     $('grid').insertAdjacentHTML('beforeend',items.map(i=>{const s=i.snippet,id=i.id.videoId;
